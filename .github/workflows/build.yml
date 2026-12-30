@@ -1,0 +1,38 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build
+        run: |
+          set -o pipefail
+          if ! pio run 2>&1 | tee build.log; then
+            grep -E "error:|Error " build.log | head -10 | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Merged image
+        run: cp .pio/build/esp32-s3-devkitc-1/firmware.factory.bin firmware_merged.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: firmware_merged.bin
+      - name: Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" firmware_merged.bin --target "$GITHUB_SHA" --title "Сборка ${{ github.run_number }}" --notes "Прошивать с адреса 0x0. ESP32-S3, flash от 8 МБ, OPI PSRAM."
