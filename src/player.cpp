@@ -1,8 +1,11 @@
 #include <Audio.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include "airplay_sink.h"
 #include "config.h"
+#include "ir.h"
 #include "player.h"
+#include "settings.h"
 #include "stations.h"
 #include "storage.h"
 
@@ -15,6 +18,15 @@ static int repeatMode = 1;  // 0 нет, 1 всё, 2 один
 static bool shuffle = false, paused = false, active = false;
 static volatile bool eofFlag = false;
 static std::vector<String> playlist;
+static String notice;
+static uint32_t restartAt = 0;
+static int mutedVolume = 0;
+static bool autoplayPending = false;
+
+static void applyTone() {
+    if (audio) audio->setTone(cfg().bass, 0, cfg().treble);
+    airplayTone(cfg().bass, cfg().treble);
+}
 
 static void onAudio(Audio::msg_t m) {
     if (!m.msg) return;
@@ -26,9 +38,11 @@ static void onAudio(Audio::msg_t m) {
 
 static void createAudio() {
     audio = new Audio(I2S_NUM_0);
-    audio->setPinout(I2S_BCLK, I2S_LRC, I2S_DOUT);
+    audio->setAudioTaskCore(cfg().core);
+    audio->setPinout(cfg().bclk, cfg().lrc, cfg().dout);
     audio->setVolumeSteps(100);
     audio->setVolume(volume);
+    applyTone();
 }
 
 static void setMeta(const String& t, const String& s) {
@@ -52,6 +66,8 @@ static void playStation(int i) {
         stationIndex = (i + (int)stations.size()) % (int)stations.size();
         st = stations[stationIndex];
     }
+    prefs.putInt("station", stationIndex);
+    prefs.putString("url", st.url);
     stopAirplayIfNeeded();
     source = Source::RADIO;
     audio->stopSong();
@@ -139,7 +155,13 @@ void playerBegin() {
     Audio::audio_info_callback = onAudio;
     createAudio();
     airplayVolume(volume);
+    irBegin(cfg().ir);
+    autoplayPending = cfg().autoplay && WiFi.status() == WL_CONNECTED;
     Lock l;
+    // список мог измениться: ищем последнюю станцию по адресу
+    String url = prefs.getString("url", "");
+    for (size_t i = 0; i < stations.size(); i++)
+        if (stations[i].url == url) stationIndex = i;
     if (!stations.empty()) title = stations[stationIndex % stations.size()].name;
 }
 
@@ -147,7 +169,6 @@ void playerCommand(const Command& c) {
     String cmd = c.name;
     if (cmd == "radio") {
         playStation(c.value);
-        prefs.putInt("station", stationIndex);
     } else if (cmd == "file") {
         startTrack(c.arg);
     } else if (cmd == "next") {
@@ -173,6 +194,25 @@ void playerCommand(const Command& c) {
         }
     } else if (cmd == "vol") {
         setVolumeValue(c.value);
+    } else if (cmd == "tone") {  // arg: "bass" или "treble"
+        if (!strcmp(c.arg, "bass") || !strcmp(c.arg, "treble")) cfgStore(c.arg, c.value);
+        applyTone();
+    } else if (cmd == "auto") {
+        cfgStore("auto", c.value);
+    } else if (cmd == "cfg") {
+        notice = cfgApply(c.arg);
+        if (!notice.length()) {
+            notice = "Сохранено, перезагрузка...";
+            restartAt = millis() + 1500;
+        }
+    } else if (cmd == "cfgreset") {
+        cfgReset();
+        notice = "Настройки сброшены, перезагрузка...";
+        restartAt = millis() + 1500;
+    } else if (cmd == "irlearn") {
+        irLearn(c.arg);
+    } else if (cmd == "irclear") {
+        irClear(c.arg);
     } else if (cmd == "seek") {
         if (source == Source::SD_CARD && active) audio->setAudioPlayTime(c.value);
     } else if (cmd == "repeat") {
@@ -191,7 +231,41 @@ void playerCommand(const Command& c) {
     }
 }
 
+static void irAction(const String& a) {
+    Command c = {};
+    if (a == "volup" || a == "voldown") {
+        setVolumeValue(volume + (a == "volup" ? 4 : -4));
+        return;
+    }
+    if (a == "mute") {
+        if (volume) {
+            mutedVolume = volume;
+            setVolumeValue(0);
+        } else setVolumeValue(mutedVolume ? mutedVolume : DEFAULT_VOLUME);
+        return;
+    }
+    if (a.startsWith("bass") || a.startsWith("treb")) {
+        bool bass = a.startsWith("bass");
+        cfgStore(bass ? "bass" : "treble", (bass ? cfg().bass : cfg().treble) + (a.endsWith("up") ? 2 : -2));
+        applyTone();
+        return;
+    }
+    if (a.startsWith("st") && a.length() == 3) {
+        int i = a.substring(2).toInt() - 1;
+        if (i < (int)stations.size()) playStation(i);
+        return;
+    }
+    strlcpy(c.name, a.c_str(), sizeof(c.name));  // toggle, stop, prev, next
+    playerCommand(c);
+}
+
 void playerLoop() {
+    if (restartAt && millis() > restartAt) ESP.restart();
+    if (autoplayPending) {
+        autoplayPending = false;
+        playStation(stationIndex);
+    }
+    if (const char* a = irPoll()) irAction(a);
     int apVolume = airplayTakeVolume();
     if (apVolume >= 0) setVolumeValue(apVolume);
     if (!audio) {
@@ -228,4 +302,9 @@ void playerStatus(JsonDocument& d) {
     d["sd"] = sdReady;
     d["sdTotal"] = sdTotal;
     d["sdUsed"] = sdUsed;
+    d["ver"] = FW_VERSION;
+    d["buf"] = audio ? audio->inBufferFilled() / 1024 : 0;
+    d["msg"] = notice;
+    cfgToJson(d["cfg"].to<JsonObject>());
+    irToJson(d);
 }

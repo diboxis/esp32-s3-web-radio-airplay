@@ -1,6 +1,7 @@
 #include <SPI.h>
 #include <algorithm>
 #include "config.h"
+#include "settings.h"
 #include "storage.h"
 
 static SPIClass spi(FSPI);
@@ -14,8 +15,9 @@ void sdUpdateUsage() {
 }
 
 void sdBegin() {
-    spi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-    sdReady = SD.begin(SD_CS, spi, SD_FREQ, "/sd", 10);
+    Config& c = cfg();
+    spi.begin(c.sck, c.miso, c.mosi, c.cs);
+    sdReady = SD.begin(c.cs, spi, SD_FREQ, "/sd", 10);
     sdUpdateUsage();
 }
 

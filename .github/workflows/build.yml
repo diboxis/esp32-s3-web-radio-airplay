@@ -1,6 +1,7 @@
 name: build
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -12,19 +13,26 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v6
-        with:
-          path: ~/.platformio
-          key: pio-${{ hashFiles('platformio.ini') }}
       - name: Install PlatformIO
         run: pip install platformio
       - name: Build
         run: |
           set -o pipefail
-          if ! pio run 2>&1 | tee build.log; then
-            grep -E "error:|Error " build.log | head -10 | sed 's/^/::error::/'
-            exit 1
-          fi
+          pio run 2>&1 | tee build.log
+      - name: Check patches and network buffers
+        run: |
+          grep -q g_audioPrebuf .pio/libdeps/*/*/src/Audio.cpp
+          grep -rhE "define CONFIG_LWIP_TCP_WND_DEFAULT 65535" ~/.platformio/packages/framework-arduinoespressif32-libs/esp32s3/qio_opi/include/sdkconfig.h
+      - name: Save log on failure
+        if: failure()
+        run: |
+          tail -c 200000 build.log > /tmp/build.log
+          git checkout --orphan ci-log
+          git rm -rfq .
+          cp /tmp/build.log .
+          git add build.log
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build log"
+          git push -f origin ci-log
       - name: Merged image
         run: cp .pio/build/esp32-s3-devkitc-1/firmware.factory.bin firmware_merged.bin
       - uses: actions/upload-artifact@v7
@@ -35,4 +43,10 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" firmware_merged.bin --target "$GITHUB_SHA" --title "Сборка ${{ github.run_number }}" --notes "Прошивать с адреса 0x0. ESP32-S3, flash от 8 МБ, OPI PSRAM."
+        run: |
+          V=v$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' include/config.h)
+          if gh release view "$V" >/dev/null 2>&1; then
+            gh release upload "$V" firmware_merged.bin --clobber
+          else
+            gh release create "$V" firmware_merged.bin --target "$GITHUB_SHA" --title "Версия $V" --notes "Настройки буферов и пинов, IR-пульт, тембр НЧ/ВЧ, автозапуск радио, исправление треска. Прошивать с адреса 0x0."
+          fi

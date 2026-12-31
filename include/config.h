@@ -17,3 +17,6 @@
 #define MDNS_HOST    "webradio"
 #define AIRPLAY_NAME "ESP32-S3 Audio"
 #define DEFAULT_VOLUME 50  // 0..100
+// ===== IR-приёмник (TSOP4838 / VS1838B) =====
+#define IR_PIN 4
+#define FW_VERSION "2.0.0"

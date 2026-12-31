@@ -1,0 +1,65 @@
+<style>
+.tone{display:grid;grid-template-columns:auto 1fr 3.5em;gap:4px 10px;align-items:center;margin-top:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0}
+select{background:#1d1d1d;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit}
+#settings .card{margin-bottom:10px}
+</style>
+<script>
+(()=>{
+const make=h=>{const t=document.createElement('template');t.innerHTML=h.trim();return t.content.firstChild};
+$('#player').append(make(`<div>
+  <div class="tone"><small>НЧ</small><input type="range" id="bass" min="-12" max="12" aria-label="Тембр НЧ"><small id="bassv"></small>
+  <small>ВЧ</small><input type="range" id="treble" min="-12" max="12" aria-label="Тембр ВЧ"><small id="treblev"></small></div>
+  <div class="ctl"><button id="auto">Автозапуск радио</button><small id="bufv"></small></div></div>`));
+const num=(k,label)=>`<label><small>${label}</small><input type="number" name="${k}" required></label>`;
+$('#app').append(make(`<section id="settings" hidden>
+  <form id="cform">
+    <div class="card"><h3>Аудиобуфер</h3><div class="grid">
+      ${num('buf','Буфер потока, КБ (256–4096)')}${num('pre','Предзагрузка, КБ (0–512)')}
+      ${num('apms','Буфер AirPlay, мс (500–4000)')}${num('dma','Выходной буфер AirPlay, мс (40–300)')}
+      <label><small>Ядро декодера</small><br><select name="core"><option value="1">1 (рекомендуется)</option><option value="0">0</option></select></label>
+    </div></div>
+    <div class="card"><h3>Пины GPIO</h3><div class="grid">
+      ${num('bclk','I2S BCLK')}${num('lrc','I2S LRC')}${num('dout','I2S DOUT')}${num('cs','SD CS')}
+      ${num('mosi','SD MOSI')}${num('sck','SD SCK')}${num('miso','SD MISO')}${num('ir','IR-приёмник')}
+    </div><small>Доступны 1–2, 4–18, 21, 38–42, 47, 48.</small></div>
+    <button class="main">Сохранить и перезагрузить</button>
+    <button type="button" id="creset">Сбросить настройки</button>
+  </form>
+  <div class="card" style="margin-top:10px"><h3>Пульт ДУ</h3><small>Нажмите «Назначить», затем кнопку на пульте.</small><ul id="irlist"></ul></div>
+  <small id="ver"></small>
+</section>`));
+const tab=make('<button data-tab="settings">Настройки</button>');$('nav').append(tab);
+const fill=()=>{if(st.cfg)for(const e of $('#cform').elements)if(e.name)e.value=st.cfg[e.name]};
+tab.onclick=()=>{
+  document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('on',x==tab));
+  document.querySelectorAll('section').forEach(s=>s.hidden=s.id!='settings');fill()};
+const NAMES={toggle:'Играть / пауза',stop:'Стоп',prev:'Предыдущий',next:'Следующий',volup:'Громкость +',voldown:'Громкость −',mute:'Без звука',
+  bassup:'НЧ +',bassdown:'НЧ −',trebup:'ВЧ +',trebdown:'ВЧ −'};
+for(let i=1;i<=9;i++)NAMES['st'+i]='Станция '+i;
+const rows={};
+for(const[k,v]of Object.entries(NAMES)){
+  const li=el('li',''),n=el('span',v),code=el('small','');n.className='name';
+  li.append(n,code,el('button','Назначить',()=>send('irlearn',0,k)),el('button','Удалить',()=>send('irclear',0,k)));
+  $('#irlist').append(li);rows[k]={li,code}}
+for(const id of['bass','treble'])$('#'+id).onchange=e=>send('tone',+e.target.value,id);
+$('#auto').onclick=()=>send('auto',st.cfg&&st.cfg.auto?0:1);
+$('#cform').onsubmit=e=>{e.preventDefault();send('cfg',0,[...new FormData(e.target)].map(x=>x.join('=')).join(';'))};
+$('#creset').onclick=()=>{if(confirm('Вернуть пины и буферы к заводским значениям?'))send('cfgreset')};
+let filled=false,lastMsg='';
+const base=render;
+render=s=>{
+  base(s);
+  for(const id of['bass','treble']){
+    if(document.activeElement!=$('#'+id))$('#'+id).value=s.cfg[id];
+    $('#'+id+'v').textContent=s.cfg[id]+' дБ'}
+  $('#auto').classList.toggle('on',!!s.cfg.auto);
+  $('#auto').textContent='Автозапуск радио: '+(s.cfg.auto?'вкл':'выкл');
+  $('#bufv').textContent=s.source=='airplay'?'':'Буфер: '+s.buf+' КБ';
+  $('#ver').textContent='Прошивка '+s.ver;
+  for(const[k,r]of Object.entries(rows)){r.code.textContent=s.learn==k?'жду кнопку…':s.ir[k];r.li.classList.toggle('cur',s.learn==k)}
+  if(!filled&&!$('#settings').hidden){filled=true;fill()}
+  if(s.msg&&s.msg!=lastMsg)say(s.msg);
+  lastMsg=s.msg};
+})();
+</script>
